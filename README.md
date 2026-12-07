@@ -158,3 +158,23 @@ OS_TRIAGE__CLIENT_SECRET=<client secret>
 `OS_TRIAGE__ENABLED` must be set for both the API and the triage worker.
 Other options (`actions`, `timeout`, `poll_interval`, `http_timeout`,
 `retries`, `scope`) are described in `nectar_freshdesk/config.py`.
+
+### What a triage costs
+
+The worker logs what each triage took, using the token counts the agent
+reports for the whole task:
+
+```
+Triage of ticket 1234 finished: agent=ticket-triage seconds=95 input_tokens=41200 cached_input_tokens=30100 output_tokens=900 reasoning_tokens=600 total_tokens=42700
+```
+
+Cached input tokens are part of the input tokens. Output tokens do not
+include reasoning tokens. When the agent reports no usage, the line ends
+with `total_tokens=unreported`.
+
+### Comparing triage designs
+
+Two designs of the agent are compared outside this service, by running both
+over the same tickets with `agent-eval` from the nectar-agents repository
+(`evals/`). It sends the agent the same prompt as the worker,
+`Triage Freshdesk ticket <id>.`, and adds no note and no tag.

@@ -10,6 +10,7 @@ oslo.log
 oslo.messaging
 oslo.middleware
 prettytable
+protobuf
 python-cinderclient
 python-freshdesk
 python-glanceclient

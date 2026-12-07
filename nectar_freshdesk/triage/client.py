@@ -20,12 +20,14 @@ oslo.messaging executor.
 """
 
 import asyncio
+import dataclasses
 import time
 
 from a2a import client as a2a_client
 from a2a import helpers
 from a2a import types
 from a2a.utils import constants
+from google.protobuf import json_format
 import httpx
 from oslo_config import cfg
 from oslo_log import log
@@ -37,9 +39,35 @@ LOG = log.getLogger(__name__)
 # Seconds before expiry at which a token is replaced
 TOKEN_LEEWAY = 30
 
+# Key in a finished task's metadata under which kagent reports the tokens
+# the whole task used
+USAGE_EXTENSION = 'https://kagent.dev/extensions/usage/v1'
+
+# kagent's names for the counts, and ours. Cached input is part of input,
+# and output does not include reasoning.
+USAGE_FIELDS = {
+    'inputTokens': 'input_tokens',
+    'cachedInputTokens': 'cached_input_tokens',
+    'outputTokens': 'output_tokens',
+    'reasoningTokens': 'reasoning_tokens',
+    'totalTokens': 'total_tokens',
+}
+
 
 class TriageError(Exception):
     """The agent did not produce a triage."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Result:
+    """The agent's answer and what it took to produce."""
+
+    text: str
+    # Token counts keyed by the names in USAGE_FIELDS, None when the agent
+    # reported none
+    usage: dict | None = None
+    # Wall clock time of the whole call, retries included
+    seconds: float = 0.0
 
 
 class KeycloakAuth(httpx.Auth):
@@ -110,14 +138,27 @@ def _task_text(task):
     return text
 
 
+def _task_usage(task):
+    usage = json_format.MessageToDict(task.metadata).get(USAGE_EXTENSION)
+    if not isinstance(usage, dict):
+        return None
+    try:
+        return {
+            name: int(usage.get(key, 0)) for key, name in USAGE_FIELDS.items()
+        }
+    except (TypeError, ValueError):
+        LOG.warning('Task %s reported unreadable token usage', task.id)
+        return None
+
+
 def _result(task):
-    """Return the text of a finished task, None while it is running."""
+    """Return the result of a finished task, None while it is running."""
     state = task.status.state
     if state == types.TaskState.TASK_STATE_COMPLETED:
         text = _task_text(task)
         if not text:
             raise TriageError(f'Task {task.id} completed with no output')
-        return text
+        return Result(text, _task_usage(task))
     if (
         state in constants.TERMINAL_TASK_STATES
         or state in constants.INTERRUPTED_TASK_STATES
@@ -158,7 +199,7 @@ async def _triage(prompt, message_id):
         task = None
         async for response in client.send_message(request):
             if response.HasField('message'):
-                return helpers.get_message_text(response.message)
+                return Result(helpers.get_message_text(response.message))
             if response.HasField('task'):
                 task = response.task
         if task is None:
@@ -167,9 +208,9 @@ async def _triage(prompt, message_id):
         LOG.info('Triage task %s started', task.id)
         deadline = time.monotonic() + CONF.triage.timeout
         while True:
-            text = _result(task)
-            if text is not None:
-                return text
+            result = _result(task)
+            if result is not None:
+                return result
             if time.monotonic() > deadline:
                 raise TriageError(
                     f'Task {task.id} not finished after '
@@ -180,16 +221,20 @@ async def _triage(prompt, message_id):
 
 
 def triage(prompt, message_id):
-    """Ask the agent and return its answer as text.
+    """Ask the agent and return its answer as a Result.
 
     message_id identifies the request to the agent. Sending the same one
     again continues the earlier run instead of starting a second, which
     makes a retry after a network error safe.
     """
+    started = time.monotonic()
     attempts = max(CONF.triage.retries, 1)
     for attempt in range(1, attempts + 1):
         try:
-            return asyncio.run(_triage(prompt, message_id))
+            result = asyncio.run(_triage(prompt, message_id))
+            return dataclasses.replace(
+                result, seconds=time.monotonic() - started
+            )
         except (httpx.TransportError, a2a_client.A2AClientError) as e:
             if attempt == attempts:
                 raise

@@ -45,7 +45,9 @@ class TestTriageEndpoint(base.TestCase):
             # The OpenStack worker tagged the ticket in the meantime
             mock.Mock(tags=[config.PROCESSED_TAG]),
         ]
-        mock_triage.return_value = 'Instance is <b>SHUTOFF</b>\nRestart it'
+        mock_triage.return_value = client.Result(
+            'Instance is <b>SHUTOFF</b>\nRestart it'
+        )
 
         self.endpoint.triage(None, self.info)
 
@@ -66,6 +68,19 @@ class TestTriageEndpoint(base.TestCase):
             [config.PROCESSED_TAG, config.TRIAGE_TAG], kwargs['tags']
         )
         fd.comments.create_reply.assert_not_called()
+
+    def test_cost(self, mock_fd, mock_triage):
+        usage = {'input_tokens': 1200, 'total_tokens': 1280}
+
+        self.assertEqual(
+            'agent=ticket-triage seconds=43 input_tokens=1200 '
+            'total_tokens=1280',
+            worker.cost(client.Result('ok', usage, 42.6)),
+        )
+        self.assertEqual(
+            'agent=ticket-triage seconds=0 total_tokens=unreported',
+            worker.cost(client.Result('ok')),
+        )
 
     def test_already_triaged(self, mock_fd, mock_triage):
         fd = mock_fd.return_value

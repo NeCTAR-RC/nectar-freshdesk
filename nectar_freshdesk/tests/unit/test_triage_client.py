@@ -32,9 +32,21 @@ FAILED = types.TaskState.TASK_STATE_FAILED
 INPUT_REQUIRED = types.TaskState.TASK_STATE_INPUT_REQUIRED
 
 
-def fake_task(state, text=None, status_text=None):
+USAGE = {
+    'inputTokens': 1200,
+    'cachedInputTokens': 1000,
+    'outputTokens': 50,
+    'reasoningTokens': 30,
+    'totalTokens': 1280,
+    'models': [{'model': 'claude-sonnet-5-5', 'inputTokens': 1200}],
+}
+
+
+def fake_task(state, text=None, status_text=None, usage=None):
     task = types.Task(id='task-1', context_id='ctx-1')
     task.status.state = state
+    if usage is not None:
+        task.metadata.update({client.USAGE_EXTENSION: usage})
     if text:
         task.artifacts.add(artifact_id='a1', parts=[types.Part(text=text)])
     if status_text:
@@ -129,7 +141,7 @@ class TestTriageClient(base.TestCase):
             [fake_task(WORKING), fake_task(COMPLETED, text='All good')],
         )
 
-        self.assertEqual('All good', self.run_triage(platform))
+        self.assertEqual('All good', self.run_triage(platform).text)
 
         send, get1, get2 = platform.rpc_requests
         self.assertEqual(
@@ -150,6 +162,46 @@ class TestTriageClient(base.TestCase):
         self.assertEqual('task-1', json.loads(get2.content)['params']['id'])
         # One token serves the whole run
         self.assertEqual(1, len(platform.token_requests))
+
+    def test_usage_reported(self):
+        platform = FakePlatform(
+            types.SendMessageResponse(task=fake_task(WORKING)),
+            [fake_task(COMPLETED, text='ok', usage=USAGE)],
+        )
+
+        result = self.run_triage(platform)
+
+        self.assertEqual(
+            {
+                'input_tokens': 1200,
+                'cached_input_tokens': 1000,
+                'output_tokens': 50,
+                'reasoning_tokens': 30,
+                'total_tokens': 1280,
+            },
+            result.usage,
+        )
+        self.assertGreater(result.seconds, 0)
+
+    def test_usage_not_reported(self):
+        platform = FakePlatform(
+            types.SendMessageResponse(task=fake_task(COMPLETED, text='ok'))
+        )
+
+        self.assertIsNone(self.run_triage(platform).usage)
+
+    def test_usage_unreadable(self):
+        for usage in ('lots', {'inputTokens': 'lots'}):
+            platform = FakePlatform(
+                types.SendMessageResponse(
+                    task=fake_task(COMPLETED, text='ok', usage=usage)
+                )
+            )
+
+            result = self.run_triage(platform)
+
+            self.assertEqual('ok', result.text)
+            self.assertIsNone(result.usage)
 
     def test_token_request(self):
         CONF.set_override('scope', 'agents', group='triage')
@@ -176,7 +228,7 @@ class TestTriageClient(base.TestCase):
         )
         platform.reject_tokens = {'token-1'}
 
-        self.assertEqual('ok', self.run_triage(platform))
+        self.assertEqual('ok', self.run_triage(platform).text)
         self.assertEqual(2, len(platform.token_requests))
         self.assertEqual(
             'Bearer token-2', platform.rpc_requests[0].headers['Authorization']
@@ -198,7 +250,10 @@ class TestTriageClient(base.TestCase):
         )
         platform = FakePlatform(types.SendMessageResponse(message=message))
 
-        self.assertEqual('Direct answer', self.run_triage(platform))
+        result = self.run_triage(platform)
+
+        self.assertEqual('Direct answer', result.text)
+        self.assertIsNone(result.usage)
 
     def test_completed_with_status_message_only(self):
         platform = FakePlatform(
@@ -207,7 +262,7 @@ class TestTriageClient(base.TestCase):
             )
         )
 
-        self.assertEqual('From status', self.run_triage(platform))
+        self.assertEqual('From status', self.run_triage(platform).text)
 
     def test_completed_without_output(self):
         platform = FakePlatform(
@@ -247,7 +302,7 @@ class TestTriageClient(base.TestCase):
         )
         platform.fail_rpc = 1
 
-        self.assertEqual('ok', self.run_triage(platform))
+        self.assertEqual('ok', self.run_triage(platform).text)
         # The retry repeats the message ID so the agent does not run twice
         params = json.loads(platform.rpc_requests[0].content)['params']
         self.assertEqual('msg-1234', params['message']['messageId'])

@@ -30,6 +30,19 @@ NOTE_HEADER = (
     '<b>AI triage</b> (generated automatically, check before relying on it)'
 )
 
+# Only the ticket ID is sent. The agent reads the ticket with its own
+# read-only Freshdesk access.
+PROMPT = 'Triage Freshdesk ticket {ticket_id}.'
+
+
+def cost(result):
+    """Describe what a triage took, as key=value pairs for the log."""
+    # The last part of the agent's URL is its name
+    agent = (CONF.triage.agent_url or '').rstrip('/').rsplit('/', 1)[-1]
+    pairs = {'agent': agent, 'seconds': round(result.seconds)}
+    pairs.update(result.usage or {'total_tokens': 'unreported'})
+    return ' '.join(f'{k}={v}' for k, v in pairs.items())
+
 
 class TriageEndpoint:
     def triage(self, ctxt, info):
@@ -53,17 +66,16 @@ class TriageEndpoint:
             LOG.info('Already triaged ticket %s', ticket_id)
             return
 
-        # Only the ticket ID is sent. The agent reads the ticket with its
-        # own read-only Freshdesk access.
         LOG.info('Requesting triage of ticket %s', ticket_id)
-        text = client.triage(
-            f'Triage Freshdesk ticket {ticket_id}.',
+        result = client.triage(
+            PROMPT.format(ticket_id=ticket_id),
             f'nectar-freshdesk-{ticket_id}-{action}',
         )
+        LOG.info('Triage of ticket %s finished: %s', ticket_id, cost(result))
 
         # The agent's answer is untrusted, it has read text written by the
         # ticket's author. It only ever becomes an escaped private note.
-        body = html.escape(text).replace('\n', '<br>')
+        body = html.escape(result.text).replace('\n', '<br>')
         LOG.info('Creating triage note for ticket %s', ticket_id)
         fd.comments.create_note(
             ticket_id, f'{NOTE_HEADER}<br><br>{body}', private=True
