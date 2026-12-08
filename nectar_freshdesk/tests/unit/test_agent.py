@@ -13,11 +13,17 @@
 
 from unittest import mock
 
+from oslo_config import cfg
+
 from nectar_freshdesk import config
 from nectar_freshdesk.tests.unit import base
 from nectar_freshdesk.tests.unit import fakes
 
 from nectar_freshdesk.openstack.agent import FreshDeskOpenStackEndpoint
+
+
+CONF = cfg.CONF
+INFO = fakes.TICKET_WEBHOOK_INFO
 
 
 @mock.patch('nectar_freshdesk.openstack.resource.instance.get_instance')
@@ -122,3 +128,73 @@ class TestFreshDeskOpenStackEndpoint(base.TestCase):
 
         fd.comments.create_note.assert_not_called()
         fd.tickets.update_ticket.assert_not_called()
+
+
+@mock.patch('nectar_freshdesk.openstack.messaging.get_rpc_client')
+@mock.patch('nectar_freshdesk.openstack.freshdesk.get_freshdesk_client')
+class TestRequestTriage(base.TestCase):
+    def setUp(self):
+        super().setUp()
+        for resource in ('user.get_user', 'role.get_roles'):
+            patch = mock.patch(
+                f'nectar_freshdesk.openstack.resource.{resource}',
+                return_value=resource,
+            )
+            patch.start()
+
+    def test_triage_disabled(self, mock_freshdeskclient, mock_get_client):
+        FreshDeskOpenStackEndpoint().info({}, INFO)
+
+        mock_get_client.assert_not_called()
+
+    def test_triage_requested_after_the_note(
+        self, mock_freshdeskclient, mock_get_client
+    ):
+        CONF.set_override('enabled', True, group='triage')
+        fd = mock_freshdeskclient.return_value
+        fd.tickets.get_ticket.return_value.tags = []
+        calls = mock.Mock()
+        calls.attach_mock(fd.comments.create_note, 'create_note')
+        calls.attach_mock(mock_get_client.return_value.cast, 'cast')
+        ctxt = {'request_id': 'req-1'}
+
+        FreshDeskOpenStackEndpoint().info(ctxt, INFO)
+
+        self.assertEqual(
+            [
+                mock.call.create_note(1234, 'user.get_user<br>role.get_roles'),
+                mock.call.cast(ctxt, 'triage', info=INFO),
+            ],
+            calls.mock_calls,
+        )
+        (target,), _ = mock_get_client.call_args
+        self.assertEqual('nectar-freshdesk-triage', target.topic)
+
+    def test_triage_other_action(self, mock_freshdeskclient, mock_get_client):
+        CONF.set_override('enabled', True, group='triage')
+
+        FreshDeskOpenStackEndpoint().info({}, dict(INFO, action='update'))
+
+        mock_get_client.assert_not_called()
+
+    def test_triage_requested_when_the_info_fails(
+        self, mock_freshdeskclient, mock_get_client
+    ):
+        CONF.set_override('enabled', True, group='triage')
+        mock_freshdeskclient.side_effect = Exception('Freshdesk is down')
+
+        FreshDeskOpenStackEndpoint().info({}, INFO)
+
+        mock_get_client.return_value.cast.assert_called_once_with(
+            {}, 'triage', info=INFO
+        )
+
+    def test_triage_request_failure_is_not_raised(
+        self, mock_freshdeskclient, mock_get_client
+    ):
+        CONF.set_override('enabled', True, group='triage')
+        mock_get_client.return_value.cast.side_effect = Exception('no broker')
+
+        FreshDeskOpenStackEndpoint().info({}, INFO)
+
+        mock_get_client.return_value.cast.assert_called_once()

@@ -131,17 +131,21 @@ For best results use a real `ticket_id` and use a UUID of an instance in the `so
 
 ## AI triage
 
-When `[triage] enabled` is set, the API also queues each new ticket for the
-triage worker (`nectar-freshdesk-triage`). The worker asks an AI agent on the
-Nectar agents platform to investigate the ticket and adds the answer to the
-ticket as a private note, tagged `ai-triaged`. It never replies to the
-requester.
+When `[triage] enabled` is set, `nectar-freshdesk-agent` queues each new
+ticket for the triage worker (`nectar-freshdesk-triage`) once it has added
+the OpenStack information note, so the note is on the ticket before the
+triage starts. A ticket is queued even when its information could not be
+added. The worker asks an AI agent on the Nectar agents platform to
+investigate the ticket and adds the answer to the ticket as a private note,
+tagged `ai-triaged`. It never replies to the requester.
 
 Only the ticket ID is sent to the agent, which reads the ticket itself with
 its own read-only Freshdesk access. The agent is reached over the
 [A2A protocol](https://a2a-protocol.org/) with a Keycloak client credentials
 token. The triage worker has a queue of its own, so a slow or unavailable
-agent never delays the OpenStack information notes.
+AI agent never delays the OpenStack information notes. Tickets are not
+triaged while `nectar-freshdesk-agent` is not running: they wait in its
+queue.
 
 Create a confidential client in Keycloak with only service accounts enabled
 (no standard flow), and whatever audience mapper the agents platform route
@@ -155,7 +159,8 @@ OS_TRIAGE__CLIENT_ID=nectar-freshdesk
 OS_TRIAGE__CLIENT_SECRET=<client secret>
 ```
 
-`OS_TRIAGE__ENABLED` must be set for both the API and the triage worker.
+`OS_TRIAGE__ENABLED` must be set for both `nectar-freshdesk-agent` and the
+triage worker.
 Other options (`actions`, `timeout`, `poll_interval`, `http_timeout`,
 `retries`, `scope`) are described in `nectar_freshdesk/config.py`.
 

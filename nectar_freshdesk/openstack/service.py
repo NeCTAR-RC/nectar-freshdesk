@@ -16,7 +16,6 @@ from flask import jsonify
 from flask import make_response
 from flask import request
 
-from oslo_config import cfg
 from oslo_context import context
 from oslo_log import log
 
@@ -24,7 +23,6 @@ from nectar_freshdesk import config
 from nectar_freshdesk.openstack import messaging
 
 
-CONF = cfg.CONF
 LOG = log.getLogger(__name__)
 OSLO_CONTEXT = context.RequestContext()
 
@@ -43,10 +41,7 @@ def addinfo():
         LOG.warning(error)
         return make_response(jsonify(error=error), 422)
 
+    # The info worker queues the ticket for AI triage when it has finished
     client = messaging.get_rpc_client()
     client.cast(OSLO_CONTEXT, 'info', info=info)
-
-    if CONF.triage.enabled and info.get('action') in CONF.triage.actions:
-        client = messaging.get_rpc_client(messaging.get_triage_target())
-        client.cast(OSLO_CONTEXT, 'triage', info=info)
     return jsonify(success=True)

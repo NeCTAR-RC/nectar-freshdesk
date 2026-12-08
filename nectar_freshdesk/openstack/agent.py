@@ -37,6 +37,29 @@ LOG = log.getLogger(__name__)
 
 class FreshDeskOpenStackEndpoint:
     def info(self, ctxt, info):
+        self.add_info(info)
+        self.request_triage(ctxt, info)
+
+    def request_triage(self, ctxt, info):
+        """Queue the ticket for the AI triage worker.
+
+        This happens only once the information note is on the ticket, so
+        that the triage agent can read it. A ticket whose information
+        could not be added is still triaged.
+        """
+        action = info.get('action')
+        if not CONF.triage.enabled or action not in CONF.triage.actions:
+            return
+        try:
+            client = messaging.get_rpc_client(messaging.get_triage_target())
+            client.cast(ctxt, 'triage', info=info)
+        except Exception as e:
+            LOG.exception(e)
+            LOG.error(
+                'Triage not requested for ticket %s', info.get('ticket_id')
+            )
+
+    def add_info(self, info):
         LOG.info('Processing ticket')
         details = []
         try:

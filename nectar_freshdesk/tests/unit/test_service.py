@@ -48,7 +48,7 @@ class TestAddInfo(base.TestCase):
         self.assertEqual(422, response.status_code)
         mock_get_client.assert_not_called()
 
-    def test_addinfo_triage_disabled(self, mock_get_client):
+    def test_addinfo(self, mock_get_client):
         response = self.client.post('/addinfo', json=INFO)
 
         self.assertEqual(200, response.status_code)
@@ -57,29 +57,13 @@ class TestAddInfo(base.TestCase):
             mock.ANY, 'info', info=INFO
         )
 
-    def test_addinfo_triage_enabled(self, mock_get_client):
+    def test_addinfo_leaves_triage_to_the_info_worker(self, mock_get_client):
         CONF.set_override('enabled', True, group='triage')
 
         response = self.client.post('/addinfo', json=INFO)
 
         self.assertEqual(200, response.status_code)
-        (triage_target,), _ = mock_get_client.call_args
-        self.assertEqual('nectar-freshdesk-triage', triage_target.topic)
-        self.assertEqual(
-            [
-                mock.call(mock.ANY, 'info', info=INFO),
-                mock.call(mock.ANY, 'triage', info=INFO),
-            ],
-            mock_get_client.return_value.cast.call_args_list,
-        )
-
-    def test_addinfo_triage_other_action(self, mock_get_client):
-        CONF.set_override('enabled', True, group='triage')
-        info = dict(INFO, action='update')
-
-        response = self.client.post('/addinfo', json=info)
-
-        self.assertEqual(200, response.status_code)
+        mock_get_client.assert_called_once_with()
         mock_get_client.return_value.cast.assert_called_once_with(
-            mock.ANY, 'info', info=info
+            mock.ANY, 'info', info=INFO
         )
